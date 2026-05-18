@@ -24,8 +24,29 @@ function conv-movie-smooth-gif(){
     ffmpeg -i "$1" -filter_complex "[0:v] fps=30,scale=640:-1,split [a][b];[a] palettegen [p];[b][p] paletteuse" "$2"
 }
 
-function concat-movies(){
-    ffmpeg -safe 0 -f concat -i $1 -c copy $2
+function concat-movies() {
+    if [ "$#" -lt 3 ]; then
+        echo "Usage: concat-movies input1 input2 ... output"
+        return 1
+    fi
+
+    local output="${@: -1}"
+    local tmpfile
+    tmpfile="$(mktemp)" || return 1
+
+    trap 'rm -f "$tmpfile"' RETURN
+
+    local file
+    for file in "${@:1:$#-1}"; do
+        if [ ! -f "$file" ]; then
+            echo "File not found: $file"
+            return 1
+        fi
+
+        printf "file '%s'\n" "$(realpath "$file")" >> "$tmpfile"
+    done
+
+    ffmpeg -safe 0 -f concat -i "$tmpfile" -c copy "$output"
 }
 
 function cut-movie(){

@@ -1,2 +1,4 @@
 */secret.sh
 .npmrc
+*/.npmrc
+.DS_Store
