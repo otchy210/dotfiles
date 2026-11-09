@@ -1,0 +1,147 @@
+#!/bin/bash
+# macOS ships Bash 3.2 and the BSD find/stat commands used here.
+set -u
+
+# Preserve UTF-8 bytes regardless of locale; escape only backslashes and ASCII
+# control characters so each path stays readable on one terminal line.
+format_path() {
+    local value=$1 code character replacement
+    value=${value//\\/\\\\}
+    for code in {1..31} 127; do
+        printf -v character '\\%03o' "$code"
+        printf -v character '%b' "$character"
+        case "$code" in
+            9) replacement='\t' ;;
+            10) replacement='\n' ;;
+            13) replacement='\r' ;;
+            *) printf -v replacement '\\x%02x' "$code" ;;
+        esac
+        value=${value//"$character"/"$replacement"}
+    done
+    printf '%s' "$value"
+}
+
+usage() {
+    cat <<'USAGE'
+Usage: empty-files [--recursive|-r] [--execute] [--] directory
+
+Preview files to empty, keeping their names and directory structure.
+  --execute        Discard file contents (default: preview only).
+  -r, --recursive  Include subdirectories.
+  -h, --help       Show this help.
+
+Symlinks, hard links, special files, and already-empty files are not modified.
+USAGE
+}
+
+execute=false
+recursive=false
+directory=''
+has_directory=false
+options=true
+for arg in "$@"; do
+    if "$options"; then
+        case "$arg" in
+            --execute) execute=true; continue ;;
+            -r|--recursive) recursive=true; continue ;;
+            -h|--help) usage; exit 0 ;;
+            --) options=false; continue ;;
+            -*) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
+        esac
+    fi
+    if "$has_directory"; then
+        printf 'Specify exactly one directory.\n' >&2
+        exit 2
+    fi
+    directory=$arg
+    has_directory=true
+done
+if ! "$has_directory"; then
+    usage >&2
+    exit 2
+fi
+# Remove trailing slashes so the root symlink check cannot be bypassed by one.
+while [[ "$directory" != / && "$directory" == */ ]]; do
+    directory=${directory%/}
+done
+if [[ -L "$directory" || ! -d "$directory" ]]; then
+    printf 'Not a real directory: %s\n' "$(format_path "$directory")" >&2
+    exit 2
+fi
+cd -P -- "$directory" || exit 1
+
+list=$(mktemp "${TMPDIR:-/tmp}/empty-files.XXXXXX") || exit 1
+trap 'rm -f -- "$list"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Finish traversal and metadata checks before changing any files.
+find_options=(-mindepth 1)
+if ! "$recursive"; then
+    find_options=(-maxdepth 1)
+fi
+if ! /usr/bin/find -P "$PWD" "${find_options[@]}" ! -type d -print0 > "$list"; then
+    exit 1
+fi
+paths=()
+snapshots=()
+sizes=()
+selected=0
+skipped=0
+while IFS= read -r -d '' path; do
+    # The temporary list can itself be inside the selected directory.
+    [[ "$path" -ef "$list" ]] && continue
+    if [[ -L "$path" || ! -f "$path" ]]; then
+        printf 'Skip (symlink or special file): %s\n' "$(format_path "$path")"
+        skipped=$((skipped + 1))
+        continue
+    fi
+    info=$(/usr/bin/stat -f '%d:%i:%l:%z' "$path") || exit 1
+    IFS=: read -r device inode links size <<< "$info"
+    if [[ "$links" != 1 ]]; then
+        printf 'Skip (hard link): %s\n' "$(format_path "$path")"
+        skipped=$((skipped + 1))
+        continue
+    fi
+    [[ "$size" == 0 ]] && continue
+    paths[selected]=$path
+    snapshots[selected]=$info
+    sizes[selected]=$size
+    selected=$((selected + 1))
+done < "$list"
+
+count=0
+total=0
+errors=0
+for ((i = 0; i < selected; i++)); do
+    path=${paths[i]}
+    size=${sizes[i]}
+    displayed_path=$(format_path "$path")
+    if "$execute"; then
+        # Recheck identity/link count/size immediately before shell redirection.
+        # The directory must not be modified concurrently during this command.
+        current=$(/usr/bin/stat -f '%d:%i:%l:%z' "$path") || current=''
+        if [[ -L "$path" || ! -f "$path" || "$current" != "${snapshots[i]}" ]]; then
+            printf 'Error (file changed since scan): %s\n' "$displayed_path" >&2
+            errors=$((errors + 1))
+            continue
+        fi
+        if ! { : > "$path"; }; then
+            printf 'Error (could not empty): %s\n' "$displayed_path" >&2
+            errors=$((errors + 1))
+            continue
+        fi
+        printf 'Emptied: %s (%s bytes)\n' "$displayed_path" "$size"
+    else
+        printf 'Would empty: %s (%s bytes)\n' "$displayed_path" "$size"
+    fi
+    count=$((count + 1))
+    total=$((total + size))
+done
+
+label=Preview
+"$execute" && label=Emptied
+printf '%s: %s files, %s bytes; skipped: %s; errors: %s\n' "$label" "$count" "$total" "$skipped" "$errors"
+if ! "$execute"; then
+    printf 'No files changed. Add --execute to discard contents.\n'
+fi
+[[ "$errors" == 0 ]]
