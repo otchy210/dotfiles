@@ -24,3 +24,11 @@ export PATH="$PATH:/Users/otchy/.lmstudio/bin"
 
 # For golang
 export PATH="$HOME/go/bin:$PATH"
+
+# Make the bundled Codex CLI available in standalone terminals.
+() {
+  local codex_cli_dir=/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS
+  if ! whence -p codex >/dev/null && [[ -x "$codex_cli_dir/codex" ]]; then
+    export PATH="$PATH:$codex_cli_dir"
+  fi
+}
