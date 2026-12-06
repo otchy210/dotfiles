@@ -21,3 +21,6 @@ fi
 # Added by LM Studio CLI (lms)
 export PATH="$PATH:/Users/otchy/.lmstudio/bin"
 # End of LM Studio CLI section
+
+# For golang
+export PATH="$HOME/go/bin:$PATH"
